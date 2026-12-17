@@ -3,3 +3,4 @@ __pycache__/
 .venv/
 *.sqlite
 *.sqlite3
+PROJECT_WALKTHROUGH.md

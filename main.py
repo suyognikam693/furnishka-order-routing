@@ -134,6 +134,13 @@ class Database:
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS assignment_events (
+                    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    order_id TEXT NOT NULL REFERENCES assignments(order_id),
+                    event_type TEXT NOT NULL,
+                    details_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
                 CREATE UNIQUE INDEX IF NOT EXISTS one_active_assignment_per_driver
                     ON assignments(driver_id) WHERE status = 'assigned';
                 CREATE UNIQUE INDEX IF NOT EXISTS one_active_assignment_per_truck
@@ -472,6 +479,20 @@ def _route_in_transaction(
             assignment["estimated_hours"], selected["distance_km"], rationale, now, now,
         ),
     )
+    connection.execute(
+        """INSERT INTO assignment_events
+        (order_id, event_type, details_json, created_at)
+        VALUES (?, 'assigned', ?, ?)""",
+        (
+            order.order_id,
+            json.dumps({
+                "driver_id": driver["driver_id"],
+                "truck_id": truck["truck_id"],
+                "reason": rationale,
+            }, sort_keys=True),
+            now,
+        ),
+    )
     return response
 
 
@@ -486,6 +507,22 @@ def _assignment_response(connection: sqlite3.Connection, order_id: str) -> dict[
     ).fetchone()
     if row is None:
         return None
+    events = connection.execute(
+        """SELECT event_id, event_type, details_json, created_at
+        FROM assignment_events
+        WHERE order_id = ?
+        ORDER BY event_id""",
+        (order_id,),
+    ).fetchall()
+    timeline = [
+        {
+            "event_id": event["event_id"],
+            "event_type": event["event_type"],
+            "details": json.loads(event["details_json"]),
+            "created_at": event["created_at"],
+        }
+        for event in events
+    ]
     return {
         "order_id": row["order_id"],
         "driver": _public_driver(connection.execute(
@@ -500,6 +537,7 @@ def _assignment_response(connection: sqlite3.Connection, order_id: str) -> dict[
         "status": row["status"],
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
+        "timeline": timeline,
     }
 
 
@@ -620,6 +658,31 @@ def create_app(
             raise HTTPException(status_code=404, detail="Assignment not found.")
         return assignment
 
+    @app.get("/assignments/{order_id}/timeline")
+    def get_assignment_timeline(order_id: str, db: Database = Depends(get_database)) -> list[dict[str, Any]]:
+        with db.connect() as connection:
+            assignment = connection.execute(
+                "SELECT order_id FROM assignments WHERE order_id = ?", (order_id,)
+            ).fetchone()
+            if assignment is None:
+                raise HTTPException(status_code=404, detail="Assignment not found.")
+            events = connection.execute(
+                """SELECT event_id, event_type, details_json, created_at
+                FROM assignment_events
+                WHERE order_id = ?
+                ORDER BY event_id""",
+                (order_id,),
+            ).fetchall()
+        return [
+            {
+                "event_id": event["event_id"],
+                "event_type": event["event_type"],
+                "details": json.loads(event["details_json"]),
+                "created_at": event["created_at"],
+            }
+            for event in events
+        ]
+
     @app.delete("/assignments/{order_id}")
     def cancel_assignment(order_id: str, db: Database = Depends(get_database)) -> dict[str, Any]:
         with db.transaction() as connection:
@@ -635,6 +698,12 @@ def create_app(
                 connection.execute(
                     "UPDATE assignments SET status = 'cancelled', updated_at = ? WHERE order_id = ?",
                     (now, order_id),
+                )
+                connection.execute(
+                    """INSERT INTO assignment_events
+                    (order_id, event_type, details_json, created_at)
+                    VALUES (?, 'cancelled', ?, ?)""",
+                    (order_id, json.dumps({"status": "cancelled"}, sort_keys=True), now),
                 )
             return {"order_id": order_id, "status": "cancelled"}
 
@@ -657,6 +726,19 @@ def create_app(
                 connection.execute(
                     "UPDATE assignments SET status = 'completed', updated_at = ? WHERE order_id = ?",
                     (now, order_id),
+                )
+                connection.execute(
+                    """INSERT INTO assignment_events
+                    (order_id, event_type, details_json, created_at)
+                    VALUES (?, 'completed', ?, ?)""",
+                    (
+                        order_id,
+                        json.dumps({
+                            "status": "completed",
+                            "hours_added": existing["estimated_hours"],
+                        }, sort_keys=True),
+                        now,
+                    ),
                 )
             return _assignment_response(connection, order_id)
 

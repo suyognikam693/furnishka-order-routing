@@ -143,9 +143,15 @@ def test_invalid_order_is_rejected(client):
 def test_cancel_frees_resources_and_complete_adds_hours_once(client):
     keep_only_pair(client)
     first = client.post("/orders/route", json=order()).json()["assignment"]
+    first_timeline = client.get(f"/assignments/{first['order_id']}/timeline")
+    assert first_timeline.status_code == 200
+    assert [event["event_type"] for event in first_timeline.json()] == ["assigned"]
+
     cancelled = client.delete(f"/assignments/{first['order_id']}")
     assert cancelled.status_code == 200
     assert cancelled.json()["status"] == "cancelled"
+    cancelled_timeline = client.get(f"/assignments/{first['order_id']}/timeline").json()
+    assert [event["event_type"] for event in cancelled_timeline] == ["assigned", "cancelled"]
 
     second = client.post("/orders/route", json=order(order_id="TEST-002")).json()["assignment"]
     assert second["driver"]["driver_id"] == first["driver"]["driver_id"]
@@ -156,6 +162,8 @@ def test_cancel_frees_resources_and_complete_adds_hours_once(client):
     completed = client.post(f"/assignments/{second['order_id']}/complete")
     assert completed.status_code == 200
     assert completed.json()["status"] == "completed"
+    completed_timeline = client.get(f"/assignments/{second['order_id']}/timeline").json()
+    assert [event["event_type"] for event in completed_timeline] == ["assigned", "completed"]
     hours_after = client.get("/drivers").json()
     after = next(row["hours_driven_today"] for row in hours_after if row["driver_id"] == "D021")
     assert after == pytest.approx(before + second["estimated_hours"])

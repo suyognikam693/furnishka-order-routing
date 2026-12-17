@@ -13,6 +13,13 @@ python -m pip install -r requirements.txt
 uvicorn main:app --reload
 ```
 
+You can also run from the repository root:
+
+```powershell
+python -m pytest -q order_routing_api/tests
+python -m uvicorn order_routing_api.main:app --reload
+```
+
 The service is available at `http://127.0.0.1:8000`; interactive API docs are at `/docs`.
 The default database is `data/order_routing.db`. Set `ORDER_ROUTING_DB` to use another path. Fleet CSVs are validated and loaded only when the database has no fleet rows; subsequent starts preserve assignments and driver hours.
 
@@ -59,6 +66,7 @@ A routed response includes driver, truck, estimated hours, total distance, and a
 ### Assignments
 
 - `GET /assignments` and `GET /assignments/{order_id}`
+- `GET /assignments/{order_id}/timeline` returns the durable lifecycle audit trail (`assigned`, `cancelled`, or `completed`)
 - `DELETE /assignments/{order_id}` cancels an open assignment and frees the resources.
 - `POST /assignments/{order_id}/complete` marks delivery, adds the estimated trip hours to the driver's daily total, and frees the resources.
 
